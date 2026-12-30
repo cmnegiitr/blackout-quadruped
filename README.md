@@ -1,5 +1,10 @@
 # Blackout: can a robot walk with its senses cut?
 
+
+
+
+
+
 **[Try the live demo](https://cmnegiitr.github.io/blackout-quadruped/)** (runs in your browser, nothing to install)
 
 Two simulated Unitree Go1 robots with the same body, sensors and training setup. The *reflex* robot reacts to what it
