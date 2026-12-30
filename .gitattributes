@@ -1,0 +1,3 @@
+*.wasm binary
+*.pt binary
+docs/mujoco.js -text linguist-vendored

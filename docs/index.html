@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blackout robot demo</title>
+<meta name="claude:search" content="Live physics demo of two simulated four-legged robots walking side by side. The visitor cuts their senses, shoves them and changes speed, and compares a robot that only reacts with one that has recurrent memory. The scene goes dark when the senses are cut. A live dashboard plots speed, body tilt, foot contact and shoves survived. Includes measured survival results. A reinforcement learning locomotion explainer.">
+<meta name="description" content="Cut two walking robots' senses and see whether memory keeps them on their feet. Live physics in your browser.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap">
+<style>
+/* One idea: the room is lit while the robots can sense, and goes black when they can't. Same palette in every theme. */
+:root{--paper:#f3f3f0;--ink:#121313;--mute:#5c605f;--reflex:#e23a22;--memory:#00836f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);color-scheme:light;font:16px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+h1,h2{font-weight:750;font-stretch:112%;line-height:1.05;margin:0;text-wrap:balance}
+h2{font-size:clamp(28px,4vw,42px)}p{margin:0;max-width:66ch}a{color:inherit}
+button,input{font:inherit}:focus-visible{outline:3px solid #2f64f0;outline-offset:2px}
+.band{padding:clamp(36px,6vw,80px) max(5vw,16px)}.in{max-width:1160px;margin:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:relative;height:min(100svh,900px);min-height:640px;overflow:hidden;background:#e9e9e5;color:var(--ink);display:flex;flex-direction:column;justify-content:space-between}
+#stage.dark{color:#f3f3f0}
+#view{position:absolute;inset:0}#view canvas{display:block;width:100%;height:100%;touch-action:pan-y}
+#head{position:relative;padding:clamp(18px,3vw,36px) max(5vw,16px) 0;pointer-events:none}
+#head h1{font-size:clamp(30px,4.6vw,52px);max-width:15ch}#head p{margin-top:10px;max-width:44ch}
+#load{margin-top:14px;font-weight:600}
+.tag{position:absolute;left:0;top:0;font-weight:700;font-size:14px;white-space:nowrap;pointer-events:none;padding:2px 8px;color:#fff;border-radius:3px}
+#deck{position:relative;padding:0 max(3vw,12px) clamp(12px,2vw,22px)}
+#minds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(8px,1.4vw,18px);max-width:1160px;margin:0 auto 12px}
+.mind b{display:block;color:var(--c);font-size:clamp(14px,1.5vw,17px)}
+#stage.dark .mind b{filter:brightness(1.5)}
+.mind span{display:block;font-size:13px;line-height:1.3;min-height:2.6em}
+.mind canvas{display:block;width:100%;height:clamp(62px,10vh,92px);image-rendering:pixelated;background:#0d0e0e;border-radius:3px}
+#ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;max-width:1160px;margin:auto}
+#ctl button,#ctl label{min-height:46px;border-radius:4px;padding:0 16px;font-weight:650}
+#ctl button{border:2px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+#cut{background:var(--ink)!important;color:#fff!important;border-color:var(--ink)!important;min-width:190px;font-size:18px}
+#stage.dark #cut{background:#f3f3f0!important;color:#060707!important;border-color:#f3f3f0!important}
+#ctl label{display:flex;align-items:center;gap:8px;padding:0 4px;font-size:14px}
+#ctl input[type=range]{width:110px;accent-color:currentColor}
+#ctl select{font:inherit;font-size:16px;min-height:44px;border-radius:4px;border:2px solid currentColor;background:transparent;color:inherit;padding:0 8px}#ctl option{color:#121313;background:#fff}
+@media(max-width:640px){#stage{height:900px}.mind span{min-height:3.9em}#head h1{font-size:28px}#ctl label{flex:0 1 auto}#ctl input[type=range]{width:84px}#ctl{gap:8px}#ctl button{padding:0 11px}#cut{flex:1 1 100%}}
+</style>
+<section id="stage" aria-label="Live robot simulation">
+  <div id="view"></div>
+  <div id="head"><h1>Can a robot walk with its senses cut?</h1>
+    <p>Two robots with the same body, sensors and training. Only one has a memory. Cut their senses, then shove them.</p>
+    <p id="load" role="status">Loading the physics engine…</p></div>
+  <div id="deck">
+    <div id="minds"></div>
+    <div id="ctl">
+      <button id="cut" aria-pressed="false">Cut their senses</button>
+      <button id="shove">Shove them</button>
+      <button id="again">Stand them up</button>
+      <button id="pause">Pause</button>
+      <label for="force">Shove <input id="force" type="range" min="0.4" max="2.4" step="0.2" value="1.6"><span id="forceOut">1.6 m/s</span></label>
+      <label for="which">Cut <select id="which"><option value="both">everything</option><option value="imu">balance only</option><option value="joints">joints only</option></select></label>
+    </div>
+  </div>
+</section>
+
+<style>
+#dash{background:#e9e9e5;padding:clamp(18px,3vw,32px) max(3vw,12px) clamp(24px,4vw,44px)}#dash.dark{color:#f3f3f0}
+#dash .top{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;justify-content:space-between;max-width:1160px;margin:0 auto 14px}#dash h2{font-size:clamp(24px,3vw,32px)}
+#test{min-height:46px;padding:0 18px;border-radius:4px;border:2px solid currentColor;background:transparent;color:inherit;font-weight:650;cursor:pointer}
+#panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px clamp(14px,2.4vw,32px);max-width:1160px;margin:auto}
+.panel h3{margin:0 0 6px;font-size:16px;display:flex;flex-wrap:wrap;gap:0 14px;justify-content:space-between}.panel h3 span{font-variant-numeric:tabular-nums}
+.panel h3 b{font-weight:700;color:var(--c);margin-left:10px}#dash.dark .panel h3 b,#dash.dark .score b{filter:brightness(1.5)}
+.panel canvas{display:block;width:100%;height:150px;background:#0d0e0e;border-radius:3px}
+.score{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(2,minmax(0,1fr));gap:0 12px;align-items:baseline;border-top:1px solid currentColor;min-height:150px}
+.score>*{padding:6px 0}.score b{color:var(--c);font-size:15px}.score strong{font-size:clamp(26px,3.6vw,40px);font-weight:780;font-stretch:112%;line-height:1;color:inherit;font-variant-numeric:tabular-nums}
+@media(max-width:640px){#panels{grid-template-columns:minmax(0,1fr)}.panel canvas{height:120px}}
+</style>
+<section id="dash" aria-label="Live dashboard"><div class="top"><h2>Live dashboard</h2><button id="test">Run 10 shoves in the dark</button></div>
+<div id="panels">
+  <div class="panel"><h3>Forward speed, m/s<span id="r-speed"></span></h3><canvas id="p-speed" role="img" aria-label="Forward speed of both robots over the last 10 seconds"></canvas></div>
+  <div class="panel"><h3>Body tilt, degrees<span id="r-tilt"></span></h3><canvas id="p-tilt" role="img" aria-label="Body tilt of both robots over the last 10 seconds"></canvas></div>
+  <div class="panel"><h3>Feet on the ground</h3><canvas id="p-feet" role="img" aria-label="Which feet of each robot touch the ground over the last 10 seconds"></canvas></div>
+  <div class="panel"><h3>Shoves survived in this session</h3><div class="score" id="score"></div></div>
+</div></section>
+<style>
+#found{background:#fff}
+#charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,5vw,72px);margin-top:36px}#charts h3{margin:0 0 14px;font-size:21px}
+.row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:center;padding:9px 0;border-top:1px solid #d9d9d5;font-size:15px}.bar{display:flex;align-items:center;gap:8px;height:20px;font-size:14px;font-weight:650;color:var(--c)}.bar i{display:block;height:14px;background:var(--c);width:calc((100% - 48px)*var(--v)/100);min-width:2px}.row.hit{background:#f3f3f0}
+@media(max-width:700px){#charts{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" id="found"><div class="in">
+  <h2>In the dark, a hard shove floors the reflex robot. The memory robot stays up.</h2>
+  <p style="margin-top:16px">I trained each robot twice from scratch. Each bar averages 400 simulated trials, 200 per training run: walk, take one sideways shove, stay up or not. In the dark trials all senses are cut for 4 seconds and the shove lands 0.3 seconds in.</p>
+  <p style="margin-top:14px;font-weight:650"><span style="color:var(--reflex)">Reflex robot</span> &nbsp; <span style="color:var(--memory)">Memory robot</span></p><div id="charts"></div>
+  <p style="margin-top:28px">At 1.6 m/s in the dark, both training runs agree: the reflex robot stayed up in 1% and 0% of trials, the memory robot in 100% and 100%. With senses on there is no clear winner. The reflex robot scored 100% and 42%, the memory robot 71% and 61%.</p>
+</div></section>
+
+<style>#how .g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(24px,5vw,72px);margin-top:28px}#how h3{margin:0 0 6px;font-size:19px}@media(max-width:700px){#how .g{grid-template-columns:minmax(0,1fr)}}</style>
+<section class="band" id="how"><div class="in"><h2>How it works</h2><div class="g">
+  <div><h3>This is live, not a recording</h3><p>MuJoCo, the physics engine the robots were trained in, runs in your browser. Each robot's neural network reads its sensors and sets 12 joint targets 50 times a second.</p></div>
+  <div><h3>What "senses" means</h3><p>Balance is the tilt and turn-rate sensor. Joints are the angle and speed of all 12 motors. When cut, those numbers become zero, and the robot is told they are dead. No robot has a camera or can feel its feet touch.</p></div>
+  <div><h3>What each robot carries over</h3><p>Both see their own last command, from 20 ms ago. That alone is enough to keep the walking rhythm going blind. The memory robot also has a recurrent layer (a GRU with 128 units) that it learned to use by itself.</p></div>
+  <div><h3>Training</h3><p>Reinforcement learning (PPO), 4.1 million steps for each robot, on CPU only. Sensors failed at random and shoves came at random throughout, with the same settings for both.</p></div>
+  <div><h3>Limits</h3><p>Simulation only, on flat ground. Two training runs per robot is still a small sample. In both runs the memory robot survived 1.6 m/s more often in the dark than with its senses on, which I haven't explained yet. The robots walking above come from the first run. An operator steers both robots while the lights are on, and nobody steers in the dark.</p></div>
+  <div><h3>Credits</h3><p>Robot model: Unitree Go1 from <a href="https://github.com/google-deepmind/mujoco_menagerie">MuJoCo Menagerie</a> (BSD-3-Clause, © Unitree Robotics). Physics: <a href="https://github.com/google-deepmind/mujoco">MuJoCo</a> (Apache 2.0). Rendering: three.js (MIT). Not affiliated with Unitree or Google DeepMind.</p></div>
+</div></div></section>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script type="module">
+const $ = (i) => document.getElementById(i);
+const KINDS = [
+  { id: "reflex", name: "Reflex robot", says: "Remembers only its last command", color: 0xe23a22 },
+  { id: "memory", name: "Memory robot", says: "Carries a learned inner state", color: 0x00a88f },
+];
+const GAP = 1.15, HOME = [0, .85, -1.7], SCALE = .35, SPEED = .6;
+$("minds").innerHTML = KINDS.map((k) => `<div class="mind" style="--c:var(--${k.id})"><b>${k.name}</b><span id="st-${k.id}">${k.says}</span><canvas id="cv-${k.id}" width="180" height="66" role="img" aria-label="Moving picture of what ${k.name} senses and remembers"></canvas></div>`).join("");
+
+/* ---------- loading ---------- */
+const say = (t) => { $("load").textContent = t; $("load").hidden = !t; };
+async function bytes(url, label) {
+  const r = await fetch(url); if (!r.ok) throw new Error(url + " " + r.status);
+  const rd = r.body.getReader(), parts = []; let n = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; if (label) say(`${label} ${(n / 1e6).toFixed(1)} MB`); }
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+const json = async (u) => JSON.parse(new TextDecoder().decode(await bytes(u)));
+const unb = (s, T) => new T(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer);
+
+/* ---------- the three brains: the same arithmetic as train.py ---------- */
+class Brain {
+  constructor(kind, w) { this.kind = kind; this.w = Object.fromEntries(Object.entries(w).map(([k, v]) => [k, { d: unb(v.data, Float32Array), n: v.shape[0], m: v.shape[1] }])); this.h = new Float32Array(128); }
+  lin(name, x) {
+    const W = this.w[name + ".weight"], b = this.w[name + ".bias"].d, y = new Float32Array(W.n);
+    for (let i = 0; i < W.n; i++) { let s = b[i]; for (let j = 0, k = i * W.m; j < W.m; j++) s += W.d[k + j] * x[j]; y[i] = s; } return y;
+  }
+  mul(wn, bn, x) { const W = this.w[wn], b = this.w[bn].d, y = new Float32Array(W.n); for (let i = 0; i < W.n; i++) { let s = b[i]; for (let j = 0, k = i * W.m; j < W.m; j++) s += W.d[k + j] * x[j]; y[i] = s; } return y; }
+  act(obs) {
+    const elu = (a) => a.map((v) => v > 0 ? v : Math.exp(v) - 1), sig = (v) => 1 / (1 + Math.exp(-v));
+    if (this.kind === "none") { obs = obs.slice(); obs.fill(0, 30, 42); }
+    const z = elu(this.lin("enc", obs));
+    if (this.kind !== "memory") return this.lin("out", elu(this.lin("mid.2", elu(this.lin("mid.0", z)))));
+    const a = this.mul("mid.weight_ih", "mid.bias_ih", z), b = this.mul("mid.weight_hh", "mid.bias_hh", this.h), n = 128, h = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const r = sig(a[i] + b[i]), u = sig(a[n + i] + b[n + i]), c = Math.tanh(a[2 * n + i] + r * b[2 * n + i]); h[i] = (1 - u) * c + u * this.h[i]; }
+    this.h = h; return this.lin("out", h);
+  }
+}
+
+/* ---------- one robot: its own physics world, brain and body ---------- */
+const spin = (q, v) => { const [w, x, y, z] = [q[0], -q[1], -q[2], -q[3]], [a, b, c] = v, tx = 2 * (y * c - z * b), ty = 2 * (z * a - x * c), tz = 2 * (x * b - y * a); return [a + w * tx + y * tz - z * ty, b + w * ty + z * tx - x * tz, c + w * tz + x * ty - y * tx]; };
+class Robot {
+  constructor(mj, model, kind, weights, lane) { Object.assign(this, { mj, model, kind, lane }); this.data = new mj.MjData(model); this.brain = new Brain(kind, weights); this.x0 = 0; this.stand(0); }
+  stand(x) {
+    this.mj.mj_resetData(this.model, this.data); const q = this.data.qpos; q[0] = x; q[1] = 0; q[2] = .3; q[3] = 1; q[4] = q[5] = q[6] = 0;
+    for (let i = 0; i < 12; i++) q[7 + i] = HOME[i % 3];
+    this.last = new Float32Array(12); this.brain.h.fill(0); this.down = false; this.downFor = 0; this.mj.mj_forward(this.model, this.data);
+  }
+  sense(cmd, dead) {
+    const q = this.data.qpos, v = this.data.qvel, o = new Float32Array(47), g = spin([q[3], q[4], q[5], q[6]], [0, 0, -1]);
+    this.up = -g[2];
+    if (!dead.imu) for (let i = 0; i < 3; i++) { o[i] = g[i]; o[3 + i] = v[3 + i] * .25; }
+    if (!dead.joints) for (let i = 0; i < 12; i++) { o[6 + i] = q[7 + i] - HOME[i % 3]; o[18 + i] = v[6 + i] * .05; }
+    o.set(this.last, 30); o.set(cmd, 42); o[45] = dead.imu ? 0 : 1; o[46] = dead.joints ? 0 : 1; return o;
+  }
+  tick(cmd, dead) {
+    const o = this.obs = this.sense(cmd, dead);
+    if (!this.down) {
+      const a = this.brain.act(o), c = this.data.ctrl, R = this.model.actuator_ctrlrange;
+      for (let i = 0; i < 12; i++) { a[i] = Math.max(-4, Math.min(4, a[i])); c[i] = Math.max(R[2 * i], Math.min(R[2 * i + 1], HOME[i % 3] + SCALE * a[i])); }
+      this.last = a;
+    }
+    for (let i = 0; i < 5; i++) this.mj.mj_step(this.model, this.data);
+    const q = this.data.qpos, g = spin([q[3], q[4], q[5], q[6]], [0, 0, -1]);
+    if (!this.down && (-g[2] < .5 || q[2] < .15)) { this.down = true; this.downAt = sim.dark ? sim.darkFor : null; }
+    if (this.down) this.downFor += .02;
+  }
+  get x() { return this.data.qpos[0]; } get y() { return this.data.qpos[1]; }
+  get yaw() { const q = this.data.qpos; return Math.atan2(2 * (q[3] * q[6] + q[4] * q[5]), 1 - 2 * (q[5] ** 2 + q[6] ** 2)); }
+  get speed() { return this.data.qvel[0]; }
+}
+
+/* ---------- shared state ---------- */
+const sim = { robots: [], dark: false, darkFor: 0, lit: 1, paused: matchMedia("(prefers-reduced-motion: reduce)").matches, t: 0, touched: false, force: 1.6 };
+const dead = () => ({ imu: sim.dark && $("which").value !== "joints", joints: sim.dark && $("which").value !== "imu" });
+function setDark(on) {
+  sim.dark = on; if (on) sim.darkFor = 0;
+  if (!on) sim.litAt = sim.t;
+  $("stage").classList.toggle("dark", on); $("dash").classList.toggle("dark", on); $("cut").textContent = on ? "Give them back" : "Cut their senses"; $("cut").setAttribute("aria-pressed", on);
+}
+function shove() { const s = Math.random() < .5 ? -1 : 1; for (const r of sim.robots) if (!r.down) r.data.qvel[1] += s * sim.force; note(s); arrows(s); }
+const front = () => { const up = sim.robots.filter((r) => !r.down); return (up.length ? up : sim.robots).reduce((a, r) => a + r.x, 0) / (up.length || sim.robots.length); };
+function standAll() { trials = []; const x = front(); for (const r of sim.robots) r.stand(x); }
+
+function tick() {
+  sim.t += .02; if (sim.dark) sim.darkFor += .02;
+  const d = dead(), mid = front();
+  for (const r of sim.robots) {
+    // while the lights are on an operator steers each robot along its lane; nobody steers in the dark
+    const cl = (v, m) => Math.max(-m, Math.min(m, v));
+    const cmd = sim.dark ? [SPEED, 0, 0] : [cl(SPEED + .5 * (mid - r.x), 1) , 0, cl(-1.5 * (r.yaw + cl(.9 * r.y, .7)), .8)];
+    if (cmd[0] < .2) cmd[0] = .2;
+    r.tick(cmd, d);
+    if (r.down && !sim.dark && r.downFor > 1.6 && !trials.length && sim.t - (sim.litAt ?? -9) > 1.2) r.stand(mid);
+  }
+  record(); autoTest(); paintMinds();
+}
+
+/* ---------- what each robot senses and remembers, scrolling ---------- */
+const strips = {};
+function paintMinds() {
+  for (const r of sim.robots) {
+    const s = strips[r.kind] ??= (() => { const g = $("cv-" + r.kind).getContext("2d", { willReadFrequently: true }); return { g, col: g.createImageData(1, 66) }; })();
+    const D = s.col.data, k = KINDS.find((k) => k.id === r.kind).color, C = [k >> 16, (k >> 8) & 255, k & 255];
+    const put = (y, v, c) => { v = Math.min(1, Math.abs(v)); for (let i = 0; i < 3; i++) D[4 * y + i] = 14 + (c[i] * 1.15 - 14) * v; D[4 * y + 3] = 255; };
+    for (let y = 0; y < 66; y++) put(y, 0, C);
+    for (let i = 0; i < 30; i++) put(i, r.down ? 0 : r.obs[i] * (i < 6 ? 2 : i < 18 ? 2.2 : 3), [235, 235, 230]);
+    if (!r.down && r.kind === "reflex") for (let i = 0; i < 24; i++) put(36 + i, r.obs[30 + (i >> 1)] * .6, C);
+    if (!r.down && r.kind === "memory") for (let i = 0; i < 30; i++) put(36 + i, r.brain.h[i * 4], C);
+    s.g.drawImage(s.g.canvas, -1, 0); s.g.putImageData(s.col, 179, 0);
+    const st = r.down ? (r.downAt != null ? `Fell ${r.downAt.toFixed(1)} s into the dark` : "Fell over") : sim.dark ? (r.speedAvg < .12 ? `Frozen, ${sim.darkFor.toFixed(1)} s in the dark` : `Walking blind, ${sim.darkFor.toFixed(1)} s`) : KINDS.find((k) => k.id === r.kind).says;
+    r.speedAvg = (r.speedAvg ?? .6) * .97 + Math.hypot(r.data.qvel[0], r.data.qvel[1]) * .03;
+    const el = $("st-" + r.kind); if (el.textContent !== st) el.textContent = st;
+  }
+}
+
+/* ---------- the live dashboard: the last 10 seconds, and the score ---------- */
+const N = 500, log = { dark: [], shove: [], reflex: { v: [], a: [], f: [] }, memory: { v: [], a: [], f: [] } };
+const score = { lit: { reflex: [0, 0], memory: [0, 0] }, dark: { reflex: [0, 0], memory: [0, 0] } }; let trials = [];
+const keep = (a, v) => { a.push(v); if (a.length > N) a.shift(); };
+function note(s) { log.pending = s; if (!trials.length && sim.robots.every((r) => !r.down)) trials.push({ dark: sim.dark, left: 3 }); }   // survived = still up 3 s later; a shove counts for both robots or for neither
+function record() {
+  keep(log.dark, sim.dark); keep(log.shove, log.pending || 0); log.pending = 0;
+  for (const r of sim.robots) {
+    const L = log[r.kind], q = r.data.qpos, G = r.data.geom_xpos, up = 1 - 2 * (q[4] ** 2 + q[5] ** 2), y = r.yaw;
+    r.v = (r.v ?? .6) * .9 + (r.data.qvel[0] * Math.cos(y) + r.data.qvel[1] * Math.sin(y)) * .1; r.a = Math.acos(Math.max(-1, Math.min(1, up))) * 57.3;
+    keep(L.v, r.v); keep(L.a, r.a); keep(L.f, sim.feet.map((g) => !r.down && G[3 * g + 2] < .026));
+  }
+  trials = trials.filter((t) => { t.left -= .02; if (t.left > 0) return true; for (const r of sim.robots) { const c = score[t.dark ? "dark" : "lit"][r.kind]; c[1]++; if (!r.down) c[0]++; } showScore(); return false; });
+}
+function showScore() {
+  const cell = (c, k) => { const [a, b] = score[c][k]; return `<strong>${b ? `${a}/${b}` : "–"}</strong>`; };
+  $("score").innerHTML = "<span></span>" + KINDS.map((k) => `<b style="--c:var(--${k.id})">${k.name}</b>`).join("") + [["dark", "Senses cut"], ["lit", "Senses on"]].map(([c, t]) => `<span>${t}</span>` + KINDS.map((k) => cell(c, k.id)).join("")).join("");
+}
+showScore();
+const HUE = { reflex: "#ff5a40", memory: "#12c4a8" };
+function panel(id, paint) {
+  const c = $(id), d = Math.min(2, devicePixelRatio), w = c.clientWidth, h = c.clientHeight; if (c.width !== Math.round(w * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+  const g = c.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = "#26292a"; g.fillRect(0, 0, w, h);
+  const n = log.dark.length, X = (i) => 34 + (i + N - n) / N * (w - 40);
+  g.fillStyle = "#000"; for (let i = 0; i < n; i++) if (log.dark[i]) { let j = i; while (j < n && log.dark[j]) j++; g.fillRect(X(i), 0, X(j) - X(i), h); i = j; }
+  g.font = "13px Archivo, Arial, sans-serif"; g.textBaseline = "middle"; paint(g, X, w, h, n);
+  g.strokeStyle = "#fff"; g.setLineDash([3, 3]); g.beginPath(); for (let i = 0; i < n; i++) if (log.shove[i]) { g.moveTo(X(i), 0); g.lineTo(X(i), h); } g.stroke(); g.setLineDash([]);
+}
+const curve = (key, lo, hi, marks) => (g, X, w, h, n) => {
+  const Y = (v) => h - 8 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * (h - 18);
+  for (const m of marks) { g.fillStyle = "#c9cccb"; g.fillText(m, 6, Y(m)); g.strokeStyle = "#ffffff22"; g.beginPath(); g.moveTo(34, Y(m)); g.lineTo(w, Y(m)); g.stroke(); }
+  g.lineWidth = 2; for (const k of KINDS) { g.strokeStyle = HUE[k.id]; g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(X(i), Y(log[k.id][key][i])); g.stroke(); } g.lineWidth = 1;
+};
+function drawDash() {
+  panel("p-speed", curve("v", -.2, 1.2, [0, .5, 1])); panel("p-tilt", curve("a", 0, 180, [0, 60, 120, 180]));
+  panel("p-feet", (g, X, w, h, n) => { const row = (h - 14) / 8; KINDS.forEach((k, q) => ["FR", "FL", "RR", "RL"].forEach((name, f) => { const y = 3 + (q * 4 + f) * row + q * 8; g.fillStyle = "#c9cccb"; g.fillText(name, 6, y + row / 2); g.fillStyle = HUE[k.id]; const L = log[k.id].f; for (let i = 0; i < n; i++) if (L[i][f]) { let j = i; while (j < n && L[j][f]) j++; g.fillRect(X(i), y + 1.5, X(j) - X(i), row - 3); i = j; } })); });
+  for (const [id, key, dp] of [["r-speed", "v", 2], ["r-tilt", "a", 0]]) { const t = KINDS.map((k) => `<b style="--c:var(--${k.id})">${(sim.robots.find((r) => r.kind === k.id)[key] ?? 0).toFixed(dp)}</b>`).join(""); if ($(id).innerHTML !== t) $(id).innerHTML = t; }
+}
+/* ten trials in a row at 4x speed: walk, cut, shove, wait, stand up again */
+function autoTest() {
+  const a = sim.auto; if (!a) return; a.t += .02;
+  if (a.at === 0 && a.t > 2 + a.jitter) { setDark(true); a.at = 1; a.t = 0; } else if (a.at === 1 && a.t > .3) { shove(); a.at = 2; a.t = 0; }
+  else if (a.at === 2 && a.t > 3.2) { setDark(false); standAll(); a.at = 0; a.t = 0; a.jitter = Math.random() * .5; if (--a.left <= 0) stopTest(); else $("test").textContent = `Stop (${a.left} left)`; }
+}
+function startTest(n = 10) { setDark(false); standAll(); sim.auto = { left: n, t: 0, at: 0, jitter: Math.random() * .5 }; sim.paused = false; pauseLabel(); $("test").textContent = `Stop (${n} left)`; }
+function stopTest() { sim.auto = null; setDark(false); $("test").textContent = "Run 10 shoves in the dark"; }
+
+/* ---------- drawing (metres, z up) ---------- */
+let gl, scene, cam, orbit, floor, sun, sky, bodies = [], arrowsG, tags;
+function build(robot) {
+  THREE.Object3D.DefaultUp.set(0, 0, 1);
+  gl = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: sim.film }); gl.setPixelRatio(Math.min(devicePixelRatio, 2)); gl.shadowMap.enabled = true; gl.shadowMap.type = THREE.PCFSoftShadowMap; gl.outputEncoding = THREE.sRGBEncoding;
+  $("view").append(gl.domElement); gl.domElement.setAttribute("role", "img"); gl.domElement.setAttribute("aria-label", "Two robots walking side by side. Drag to turn the view.");
+  scene = new THREE.Scene(); cam = new THREE.PerspectiveCamera(32, 1, .1, 60);
+  orbit = new THREE.OrbitControls(cam, gl.domElement); Object.assign(orbit, { enableZoom: false, enablePan: false, maxPolarAngle: 1.5, minPolarAngle: .3 });
+  sky = new THREE.HemisphereLight(0xffffff, 0xb9b9b4, 1); sun = new THREE.DirectionalLight(0xffffff, 1.1); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: .5, far: 14 }); sun.shadow.bias = -.0005; sun.shadow.radius = 4; scene.add(sky, sun, sun.target);
+  floor = new THREE.Group();
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: .22 })); plane.receiveShadow = true; plane.name = "shadow"; scene.add(plane); floor.plane = plane;
+  const tick = new THREE.PlaneGeometry(.012, GAP * .8); // a mark every 0.5 m along each lane, to read the motion
+  floor.marks = new THREE.MeshBasicMaterial({ color: 0x121313, transparent: true, opacity: .22 });
+  for (let i = -16; i <= 16; i++) for (const l of [-.5, .5]) { const m = new THREE.Mesh(tick, floor.marks); m.position.set(i * .5, l * GAP, .002); floor.add(m); }
+  scene.add(floor);
+  const geo = {};
+  for (const [n, m] of Object.entries(robot.meshes)) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(unb(m.v, Int16Array), (v) => v / 2e4), 3)); g.setIndex(new THREE.BufferAttribute(unb(m.f, Uint16Array), 1)); const f = g.toNonIndexed(); f.computeVertexNormals(); geo[n] = f; }
+  const ball = new THREE.SphereGeometry(.026, 20, 14);
+  KINDS.forEach((k, i) => {
+    const col = new THREE.Color(k.color).convertSRGBToLinear();
+    const shell = new THREE.MeshStandardMaterial({ color: 0x2b2d2e, roughness: .55, metalness: .25, emissive: col, emissiveIntensity: 0 });
+    const trunk = new THREE.MeshStandardMaterial({ color: col, roughness: .5, metalness: .1, emissive: col, emissiveIntensity: 0 });
+    const parts = robot.parts.map((p) => { const m = new THREE.Mesh(geo[p.mesh], p.mesh === "trunk" ? trunk : shell); m.castShadow = true; m.matrixAutoUpdate = false; m.local = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(p.quat[1], p.quat[2], p.quat[3], p.quat[0]).normalize()); m.body = p.body; scene.add(m); return m; });
+    const feet = robot.feet.map((g) => { const m = new THREE.Mesh(ball, trunk); m.geom = g; m.castShadow = true; scene.add(m); return m; });
+    bodies.push({ parts, feet, shell, trunk, y: (.5 - i) * GAP });
+  });
+  arrowsG = new THREE.Group(); arrowsG.life = 0; scene.add(arrowsG);
+  KINDS.forEach((k, i) => { const m = new THREE.Mesh(new THREE.ConeGeometry(.07, .2, 20), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true })); const s = new THREE.Mesh(new THREE.CylinderGeometry(.025, .025, .22, 12), m.material); s.position.y = -.2; m.add(s); arrowsG.add(m); });
+  tags = KINDS.map((k) => { const s = document.createElement("span"); s.className = "tag"; s.textContent = k.name; s.style.background = `var(--${k.id})`; $("view").append(s); return s; });
+  const fit = () => { const w = $("stage").clientWidth, h = $("stage").clientHeight; gl.setSize(w, h, false); cam.aspect = w / h; const narrow = w / h < 1; cam.fov = narrow ? 50 : 30; cam.setViewOffset(w, h, narrow ? 0 : -w * .1, h * (narrow ? .15 : .05), w, h); cam.updateProjectionMatrix(); if (!fit.done || fit.narrow !== narrow) { cam.position.copy(orbit.target).add(narrow ? new THREE.Vector3(4.6, -3.4, 3.6) : new THREE.Vector3(3.3, -5.2, 2.5)); fit.done = true; fit.narrow = narrow; } };
+  orbit.target.set(0, 0, .2); const size = new ResizeObserver(fit); size.observe($("stage")); fit();
+}
+function arrows(s) { arrowsG.life = .7; arrowsG.side = s; }
+const M4 = () => new THREE.Matrix4(), mat = M4(), v3 = new THREE.Vector3();
+let camX = 0, first = true;
+const xsMid = () => { const xs = sim.robots.map((r) => r.x); return Math.max(...xs) - Math.min(4, Math.max(...xs) - Math.min(...xs)) / 2; };   // keep the leader and the stragglers in view
+function draw(dt) {
+  sim.lit += ((sim.dark ? 0 : 1) - sim.lit) * Math.min(1, dt * 7); const L = sim.lit;
+  const x = xsMid(), nx = first ? x : camX + (x - camX) * Math.min(1, dt * 4); first = false;
+  const ny = sim.robots.reduce((a, r) => a + r.y, 0) / sim.robots.length, dy = (ny - orbit.target.y) * Math.min(1, dt * 3); cam.position.y += dy; orbit.target.y += dy;
+  cam.position.x += nx - camX; orbit.target.x = nx; camX = nx; orbit.update();
+  const xs = sim.robots.map((r) => r.x), wide = Math.max(0, Math.max(...xs) - Math.min(...xs) - .6), z = 1 / (1 + .2 * wide); cam.zoom += (z - cam.zoom) * Math.min(1, dt * 2); cam.updateProjectionMatrix();
+  sky.intensity = .1 + .62 * L; sun.intensity = .35 + .6 * L; sun.position.set(camX + 1.5, -2.5, 5); sun.target.position.set(camX, 0, 0);
+  const g = (a, b) => Math.round(b + (a - b) * L); $("dash").style.background = $("stage").style.background = `rgb(${g(233, 6)},${g(233, 7)},${g(229, 7)})`;
+  floor.position.x = Math.round(camX / .5) * .5; floor.plane.position.x = camX; floor.plane.material.opacity = .24 * L; floor.marks.color.setHex(L > .5 ? 0x121313 : 0xffffff); floor.marks.opacity = .08 + .14 * Math.abs(L - .5) * 2;
+  sim.robots.forEach((r, i) => {
+    const b = bodies[i], P = r.data.xpos, R = r.data.xmat, G = r.data.geom_xpos;
+    b.shell.emissiveIntensity = (1 - L) * .16; b.trunk.emissiveIntensity = (1 - L) * (r.down ? .12 : .5);
+    for (const m of b.parts) { const k = m.body, a = 3 * k, c = 9 * k; mat.set(R[c], R[c + 1], R[c + 2], P[a], R[c + 3], R[c + 4], R[c + 5], P[a + 1] + b.y, R[c + 6], R[c + 7], R[c + 8], P[a + 2], 0, 0, 0, 1); m.matrix.multiplyMatrices(mat, m.local); m.matrixWorldNeedsUpdate = true; }
+    for (const f of b.feet) f.position.set(G[3 * f.geom], G[3 * f.geom + 1] + b.y, G[3 * f.geom + 2]);
+    v3.set(r.x, r.y + b.y, .52).project(cam); const w = $("stage").clientWidth, h = $("stage").clientHeight, px = (v3.x + 1) / 2 * w; tags[i].style.transform = `translate(${Math.max(40, Math.min(w - 40, px)).toFixed(1)}px,${((1 - v3.y) / 2 * h).toFixed(1)}px) translate(-50%,-100%)`; tags[i].style.opacity = v3.z < 1 ? 1 : 0;
+    const a = arrowsG.children[i], s = arrowsG.side ?? 1; a.visible = arrowsG.life > 0; a.rotation.z = s > 0 ? 0 : Math.PI; a.position.set(r.x, r.y + b.y - s * (.32 + arrowsG.life * .2), .3); a.material.opacity = Math.min(1, arrowsG.life * 3); a.material.color.setHex(L > .5 ? 0x121313 : 0xffffff);
+  });
+  arrowsG.life -= dt; gl.render(scene, cam); drawDash();
+}
+
+/* ---------- run ---------- */
+const pauseLabel = () => { $("pause").textContent = sim.paused ? "Play" : "Pause"; };
+async function start() {
+  sim.film = new URLSearchParams(location.search).has("film");
+  const [robot, brains, wasm, { default: load }] = await Promise.all([json("robot.json"), json("brains.json"), bytes("mujoco.wasm", "Loading the physics engine:"), import("./mujoco.js")]);
+  const mj = await load({ wasmBinary: wasm }); mj.FS.writeFile("/robot.xml", robot.xml);
+  const model = mj.MjModel.from_xml_path ? mj.MjModel.from_xml_path("/robot.xml") : mj.MjModel.mj_loadXML("/robot.xml");
+  sim.feet = robot.feet; sim.robots = KINDS.map((k, i) => new Robot(mj, model, k.id, brains[k.id], i)); build(robot); say(""); pauseLabel();
+  for (let i = 0; i < 60; i++) tick();
+  window.blackout = { sim, tick, draw, setDark, shove, arrows, standAll, note, startTest, cam };
+  const acts = { test: () => sim.auto ? stopTest() : startTest(), cut: () => setDark(!sim.dark), shove, again: () => { setDark(false); standAll(); }, pause: () => { sim.paused = !sim.paused; pauseLabel(); } };
+  for (const [id, f] of Object.entries(acts)) $(id).addEventListener("click", () => { sim.touched = true; f(); });
+  $("force").addEventListener("input", (e) => { sim.force = +e.target.value; $("forceOut").textContent = sim.force.toFixed(1) + " m/s"; });
+  if (sim.film) return draw(0);
+  let last = performance.now(), owed = 0, seen = true; const eye = new IntersectionObserver((e) => { for (const x of e) x.target.seen = x.isIntersecting; seen = $("stage").seen || $("dash").seen; }); eye.observe($("stage")); eye.observe($("dash"));
+  requestAnimationFrame(function loop(now) {
+    requestAnimationFrame(loop); const dt = Math.min(.06, Math.max(0, (now - last) / 1000)); last = now; if (!seen) return;
+    if (!sim.paused) { owed += dt * (sim.auto ? 4 : 1); while (owed >= .02) { tick(); owed -= .02; }
+      if (!sim.touched) { if (!sim.dark && sim.t > 5 && !sim.showed) { setDark(true); sim.showed = 1; } else if (sim.dark && sim.darkFor > 1.5 && sim.showed === 1) { shove(); sim.showed = 2; } else if (sim.dark && sim.darkFor > 6) setDark(false); } }   // one demonstration, until the visitor takes over
+    draw(dt);
+  });
+}
+start().catch((e) => { console.error(e); say("The simulation couldn't start in this browser. It needs WebGL and WebAssembly; a current desktop Chrome, Edge or Firefox should work. The results below still apply."); });
+</script>
+<script>
+{ const SHOVES = [0.4, 0.8, 1.2, 1.6, 2, 2.4], R = {"lit": {"reflex": [99, 74, 74, 71, 49, 17], "memory": [100, 100, 100, 66, 29, 1]}, "dark": {"reflex": [99, 80, 25, 1, 0, 0], "memory": [100, 100, 100, 100, 37, 1]}};
+  document.getElementById("charts").innerHTML = [["lit", "Senses on"], ["dark", "Senses cut"]].map(([c, t]) => `<div><h3>${t}: still standing</h3>` + SHOVES.map((s, i) => `<div class="row ${s === 1.6 ? "hit" : ""}"><span>${s.toFixed(1)} m/s</span><div>` + ["reflex", "memory"].map((k) => `<div class="bar" style="--c:var(--${k});--v:${R[c][k][i]}" aria-label="${k} robot ${R[c][k][i]}%"><i></i>${R[c][k][i]}%</div>`).join("") + "</div></div>").join("") + "</div>").join(""); }
+</script>
+</body>
+</html>
